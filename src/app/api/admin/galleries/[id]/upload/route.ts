@@ -22,11 +22,102 @@ export async function POST(
       return NextResponse.json({ error: 'Galeria nie istnieje' }, { status: 404 });
     }
     const actualId = gallery.id;
-    const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+    const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB per file
+    const MAX_BATCH_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per batch
 
     const contentLength = req.headers.get('content-length');
-    if (contentLength && parseInt(contentLength, 10) > MAX_UPLOAD_BYTES) {
+    const parsedContentLength = contentLength ? parseInt(contentLength, 10) : NaN;
+    if (Number.isFinite(parsedContentLength) && parsedContentLength > MAX_BATCH_BYTES) {
       return NextResponse.json({ error: 'Łączny rozmiar żądania przekracza maksymalny limit 10GB' }, { status: 413 });
+    }
+
+    const contentType = (req.headers.get('content-type') || '').toLowerCase();
+    const isRawStreamUpload =
+      contentType.startsWith('application/octet-stream') || contentType.startsWith('video/');
+
+    if (isRawStreamUpload) {
+      if (Number.isFinite(parsedContentLength) && parsedContentLength > MAX_FILE_BYTES) {
+        return NextResponse.json({ error: 'Plik przekracza maksymalny limit 2GB' }, { status: 413 });
+      }
+      if (!req.body) {
+        return NextResponse.json({ error: 'Brak strumienia pliku' }, { status: 400 });
+      }
+
+      const rawNameHeader = req.headers.get('x-file-name') || 'video.mp4';
+      let originalName = 'video.mp4';
+      try {
+        originalName = decodeURIComponent(rawNameHeader);
+      } catch {
+        originalName = rawNameHeader;
+      }
+
+      if (!isVideoFilename(originalName)) {
+        return NextResponse.json({ error: 'Strumieniowy upload obsługuje wyłącznie pliki wideo MP4/M4V.' }, { status: 400 });
+      }
+
+      const currentMaxOrder = (db.prepare('SELECT MAX(order_index) as max_ord FROM photos WHERE gallery_id = ?').get(actualId) as any)?.max_ord || 0;
+      const processed = await processAndSaveVideo(actualId, originalName, req.body);
+
+      if (processed.fileSize > MAX_FILE_BYTES) {
+        const { deletePhotoFiles } = await import('@/lib/storage');
+        deletePhotoFiles(actualId, processed.originalRelativePath, processed.thumbRelativePath, processed.previewRelativePath);
+        return NextResponse.json({ error: 'Plik przekracza maksymalny limit 2GB' }, { status: 413 });
+      }
+
+      const photoId = crypto.randomUUID();
+      try {
+        db.prepare(`
+          INSERT INTO photos (
+            id, gallery_id, filename, original_path, thumb_path, preview_path,
+            width, height, aspect_ratio, file_size, order_index,
+            media_type, duration, video_codec, audio_codec
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          photoId,
+          actualId,
+          processed.filename,
+          processed.originalRelativePath,
+          processed.thumbRelativePath,
+          processed.previewRelativePath,
+          processed.width,
+          processed.height,
+          processed.aspectRatio,
+          processed.fileSize,
+          currentMaxOrder + 1,
+          processed.mediaType,
+          processed.duration,
+          processed.videoCodec,
+          processed.audioCodec
+        );
+      } catch (dbErr) {
+        const { deletePhotoFiles } = await import('@/lib/storage');
+        deletePhotoFiles(actualId, processed.originalRelativePath, processed.thumbRelativePath, processed.previewRelativePath);
+        throw dbErr;
+      }
+
+      return NextResponse.json({
+        success: true,
+        count: 1,
+        photos: [
+          {
+            id: photoId,
+            gallery_id: actualId,
+            filename: processed.filename,
+            original_path: processed.originalRelativePath,
+            thumb_path: processed.thumbRelativePath,
+            preview_path: processed.previewRelativePath,
+            width: processed.width,
+            height: processed.height,
+            aspect_ratio: processed.aspectRatio,
+            file_size: processed.fileSize,
+            media_type: processed.mediaType,
+            duration: processed.duration,
+            video_codec: processed.videoCodec,
+            audio_codec: processed.audioCodec,
+            is_selected: 0,
+          },
+        ],
+      });
     }
 
     const formData = await req.formData();
@@ -41,7 +132,7 @@ export async function POST(
     }
 
     const totalBatchBytes = files.reduce((acc, f) => acc + (f?.size || 0), 0);
-    if (totalBatchBytes > MAX_UPLOAD_BYTES) {
+    if (totalBatchBytes > MAX_BATCH_BYTES) {
       return NextResponse.json({ error: 'Łączny rozmiar paczki przekracza maksymalny limit 10GB' }, { status: 400 });
     }
 
@@ -58,8 +149,8 @@ export async function POST(
           continue;
         }
 
-        if (file.size > MAX_UPLOAD_BYTES) {
-          errors.push({ filename: file.name || 'nieznany', error: 'Plik przekracza maksymalny limit 10GB' });
+        if (file.size > MAX_FILE_BYTES) {
+          errors.push({ filename: file.name || 'nieznany', error: 'Plik przekracza maksymalny limit 2GB' });
           continue;
         }
 

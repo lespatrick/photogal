@@ -201,17 +201,42 @@ export default function GalleryManagementPage({
     let processedCount = 0;
 
     try {
+      const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+
       for (const chunk of batches) {
-        const formData = new FormData();
-        for (const file of chunk) {
-          formData.append('files', file);
+        const oversized = chunk.find((f) => f.size > MAX_FILE_BYTES);
+        if (oversized) {
+          failedCount += chunk.length;
+          if (!firstErrorMessage) {
+            firstErrorMessage = `${oversized.name}: Plik przekracza maksymalny limit 2GB`;
+          }
+          processedCount += chunk.length;
+          setUploadProgress({ current: processedCount, total: fileList.length });
+          continue;
         }
 
         try {
-          const res = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
-            method: 'POST',
-            body: formData,
-          });
+          let res: Response;
+          if (chunk.length === 1 && isVideoFile(chunk[0])) {
+            const videoFile = chunk[0];
+            res = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-File-Name': encodeURIComponent(videoFile.name),
+              },
+              body: videoFile,
+            });
+          } else {
+            const formData = new FormData();
+            for (const file of chunk) {
+              formData.append('files', file);
+            }
+            res = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
+              method: 'POST',
+              body: formData,
+            });
+          }
 
           const data = await parseJsonResponse(res);
           if (res.ok) {
