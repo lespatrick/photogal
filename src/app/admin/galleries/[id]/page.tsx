@@ -219,14 +219,35 @@ export default function GalleryManagementPage({
           let res: Response;
           if (chunk.length === 1 && isVideoFile(chunk[0])) {
             const videoFile = chunk[0];
-            res = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/octet-stream',
-                'X-File-Name': encodeURIComponent(videoFile.name),
-              },
-              body: videoFile,
-            });
+            const CHUNK_BYTES = 20 * 1024 * 1024; // 20 MB chunks to bypass reverse-proxy 100MB limits (e.g. Cloudflare/Nginx)
+            const totalChunks = Math.max(1, Math.ceil(videoFile.size / CHUNK_BYTES));
+            const uploadId =
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+            let lastRes: Response | null = null;
+            for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+              const start = chunkIndex * CHUNK_BYTES;
+              const end = Math.min(videoFile.size, start + CHUNK_BYTES);
+              const slice = videoFile.slice(start, end);
+
+              lastRes = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/octet-stream',
+                  'X-File-Name': encodeURIComponent(videoFile.name),
+                  'X-Upload-Id': uploadId,
+                  'X-Chunk-Index': String(chunkIndex),
+                  'X-Total-Chunks': String(totalChunks),
+                  'X-Total-Size': String(videoFile.size),
+                },
+                body: slice,
+              });
+
+              if (!lastRes.ok) break;
+            }
+            res = lastRes!;
           } else {
             const formData = new FormData();
             for (const file of chunk) {

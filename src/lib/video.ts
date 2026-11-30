@@ -143,7 +143,7 @@ async function remuxFaststartHvc1(originalFullPath: string): Promise<void> {
 export async function processAndSaveVideo(
   galleryId: string,
   originalFilename: string,
-  input: ReadableStream<Uint8Array> | Buffer
+  input: ReadableStream<Uint8Array> | Buffer | { existingPath: string }
 ): Promise<ProcessedVideoResult> {
   const dirs = ensureGalleryStorage(galleryId);
   const ext = (path.extname(originalFilename) || '.mp4').toLowerCase();
@@ -166,9 +166,11 @@ export async function processAndSaveVideo(
   const writtenFiles: string[] = [];
 
   try {
-    // 1. Stream video to disk to avoid buffering large files in RAM
+    // 1. Stream or move video to disk to avoid buffering large files in RAM
     if (Buffer.isBuffer(input)) {
       await fs.promises.writeFile(originalFullPath, input);
+    } else if (typeof input === 'object' && 'existingPath' in input) {
+      await fs.promises.rename(input.existingPath, originalFullPath);
     } else {
       const nodeStream = Readable.fromWeb(input as any);
       await pipeline(nodeStream, fs.createWriteStream(originalFullPath));

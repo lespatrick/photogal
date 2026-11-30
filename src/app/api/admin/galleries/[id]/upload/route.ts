@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
+import path from 'path';
+import fs from 'fs';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import db from '@/lib/db';
 import { verifyAdminSession } from '@/lib/auth';
 import { processAndSavePhoto } from '@/lib/image';
 import { isVideoFilename, processAndSaveVideo } from '@/lib/video';
+import { ensureGalleryStorage } from '@/lib/storage';
 
 
 export async function POST(
@@ -55,8 +60,61 @@ export async function POST(
         return NextResponse.json({ error: 'Strumieniowy upload obsługuje wyłącznie pliki wideo MP4/M4V.' }, { status: 400 });
       }
 
+      const rawUploadId = req.headers.get('x-upload-id');
+      let videoInput: ReadableStream<Uint8Array> | { existingPath: string } = req.body;
+
+      if (rawUploadId) {
+        const safeUploadId = rawUploadId.replace(/[^a-zA-Z0-9_-]/g, '');
+        const chunkIndex = parseInt(req.headers.get('x-chunk-index') || '', 10);
+        const totalChunks = parseInt(req.headers.get('x-total-chunks') || '', 10);
+        const totalSize = parseInt(req.headers.get('x-total-size') || '0', 10);
+
+        if (
+          safeUploadId.length < 8 ||
+          safeUploadId.length > 64 ||
+          !Number.isInteger(chunkIndex) ||
+          !Number.isInteger(totalChunks) ||
+          chunkIndex < 0 ||
+          totalChunks < 1 ||
+          chunkIndex >= totalChunks
+        ) {
+          return NextResponse.json({ error: 'Nieprawidłowe nagłówki chunkowanego uploadu' }, { status: 400 });
+        }
+
+        if (totalSize > MAX_FILE_BYTES) {
+          return NextResponse.json({ error: 'Plik przekracza maksymalny limit 2GB' }, { status: 413 });
+        }
+
+        const dirs = ensureGalleryStorage(actualId);
+        const tmpPartPath = path.join(dirs.original, `.tmp_${safeUploadId}.part`);
+
+        if (chunkIndex === 0 && fs.existsSync(tmpPartPath)) {
+          try { await fs.promises.unlink(tmpPartPath); } catch {}
+        }
+
+        try {
+          const nodeStream = Readable.fromWeb(req.body as any);
+          await pipeline(nodeStream, fs.createWriteStream(tmpPartPath, { flags: 'a' }));
+
+          const partStat = await fs.promises.stat(tmpPartPath);
+          if (partStat.size > MAX_FILE_BYTES) {
+            try { await fs.promises.unlink(tmpPartPath); } catch {}
+            return NextResponse.json({ error: 'Plik przekracza maksymalny limit 2GB' }, { status: 413 });
+          }
+        } catch (chunkErr) {
+          try { if (fs.existsSync(tmpPartPath)) await fs.promises.unlink(tmpPartPath); } catch {}
+          throw chunkErr;
+        }
+
+        if (chunkIndex < totalChunks - 1) {
+          return NextResponse.json({ success: true, partial: true, chunkIndex });
+        }
+
+        videoInput = { existingPath: tmpPartPath };
+      }
+
       const currentMaxOrder = (db.prepare('SELECT MAX(order_index) as max_ord FROM photos WHERE gallery_id = ?').get(actualId) as any)?.max_ord || 0;
-      const processed = await processAndSaveVideo(actualId, originalName, req.body);
+      const processed = await processAndSaveVideo(actualId, originalName, videoInput);
 
       if (processed.fileSize > MAX_FILE_BYTES) {
         const { deletePhotoFiles } = await import('@/lib/storage');
