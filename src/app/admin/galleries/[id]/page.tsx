@@ -58,6 +58,67 @@ async function parseJsonResponse(res: Response): Promise<any> {
   }
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 KB/s';
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.round(bytesPerSec / 1024)} KB/s`;
+}
+
+function uploadWithProgress(
+  url: string,
+  options: {
+    headers?: Record<string, string>;
+    body: XMLHttpRequestBodyInit;
+    onProgress?: (loaded: number, total: number) => void;
+  }
+): Promise<{ ok: boolean; status: number; data: any }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+
+    if (options.headers) {
+      for (const [k, v] of Object.entries(options.headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+    }
+
+    if (options.onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          options.onProgress?.(e.loaded, e.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let data: any = {};
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        data = { error: xhr.responseText || `Błąd odpowiedzi serwera (HTTP ${xhr.status})` };
+      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        data,
+      });
+    };
+
+    xhr.onerror = () => reject(new Error('Błąd sieci podczas wysyłania pliku'));
+    xhr.onabort = () => reject(new Error('Wysyłanie zostało przerwane'));
+    xhr.send(options.body);
+  });
+}
+
 export default function GalleryManagementPage({
   params,
 }: {
@@ -72,7 +133,14 @@ export default function GalleryManagementPage({
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    loadedBytes: number;
+    totalBytes: number;
+    speedBps: number;
+    phase?: 'uploading' | 'processing';
+  } | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'selected'>('all');
 
   // Export modal state
@@ -168,8 +236,16 @@ export default function GalleryManagementPage({
     if (!files || files.length === 0) return;
 
     const fileList = Array.from(files);
+    const totalBatchBytes = fileList.reduce((acc, f) => acc + (f.size || 0), 0);
     setUploading(true);
-    setUploadProgress({ current: 0, total: fileList.length });
+    setUploadProgress({
+      current: 0,
+      total: fileList.length,
+      loadedBytes: 0,
+      totalBytes: totalBatchBytes,
+      speedBps: 0,
+      phase: 'uploading',
+    });
 
     let totalUploaded = 0;
     let failedCount = 0;
@@ -199,11 +275,37 @@ export default function GalleryManagementPage({
     }
 
     let processedCount = 0;
+    let committedBytes = 0;
+    let lastSampleTime = Date.now();
+    let lastSampleBytes = 0;
+    let smoothedSpeedBps = 0;
+
+    const reportProgress = (inFlightBytes: number, phase: 'uploading' | 'processing' = 'uploading') => {
+      const totalLoaded = Math.min(totalBatchBytes, committedBytes + inFlightBytes);
+      const now = Date.now();
+      const dtSec = (now - lastSampleTime) / 1000;
+      if (dtSec >= 0.25) {
+        const deltaBytes = Math.max(0, totalLoaded - lastSampleBytes);
+        const instantSpeed = deltaBytes / dtSec;
+        smoothedSpeedBps = smoothedSpeedBps === 0 ? instantSpeed : smoothedSpeedBps * 0.7 + instantSpeed * 0.3;
+        lastSampleTime = now;
+        lastSampleBytes = totalLoaded;
+      }
+      setUploadProgress({
+        current: processedCount,
+        total: fileList.length,
+        loadedBytes: totalLoaded,
+        totalBytes: totalBatchBytes,
+        speedBps: smoothedSpeedBps,
+        phase,
+      });
+    };
 
     try {
       const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
       for (const chunk of batches) {
+        const chunkTotalBytes = chunk.reduce((acc, f) => acc + (f.size || 0), 0);
         const oversized = chunk.find((f) => f.size > MAX_FILE_BYTES);
         if (oversized) {
           failedCount += chunk.length;
@@ -211,12 +313,13 @@ export default function GalleryManagementPage({
             firstErrorMessage = `${oversized.name}: Plik przekracza maksymalny limit 2GB`;
           }
           processedCount += chunk.length;
-          setUploadProgress({ current: processedCount, total: fileList.length });
+          committedBytes += chunkTotalBytes;
+          reportProgress(0);
           continue;
         }
 
         try {
-          let res: Response;
+          let result: { ok: boolean; status: number; data: any };
           if (chunk.length === 1 && isVideoFile(chunk[0])) {
             const videoFile = chunk[0];
             const CHUNK_BYTES = 20 * 1024 * 1024; // 20 MB chunks to bypass reverse-proxy 100MB limits (e.g. Cloudflare/Nginx)
@@ -226,14 +329,14 @@ export default function GalleryManagementPage({
                 ? crypto.randomUUID()
                 : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-            let lastRes: Response | null = null;
+            let lastRes: { ok: boolean; status: number; data: any } | null = null;
             for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
               const start = chunkIndex * CHUNK_BYTES;
               const end = Math.min(videoFile.size, start + CHUNK_BYTES);
               const slice = videoFile.slice(start, end);
+              const isLastChunk = chunkIndex === totalChunks - 1;
 
-              lastRes = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
-                method: 'POST',
+              lastRes = await uploadWithProgress(`/api/admin/galleries/${galleryId}/upload`, {
                 headers: {
                   'Content-Type': 'application/octet-stream',
                   'X-File-Name': encodeURIComponent(videoFile.name),
@@ -243,24 +346,31 @@ export default function GalleryManagementPage({
                   'X-Total-Size': String(videoFile.size),
                 },
                 body: slice,
+                onProgress: (loaded, total) => {
+                  const isDoneSending = isLastChunk && loaded >= total;
+                  reportProgress(start + loaded, isDoneSending ? 'processing' : 'uploading');
+                },
               });
 
               if (!lastRes.ok) break;
             }
-            res = lastRes!;
+            result = lastRes!;
           } else {
             const formData = new FormData();
             for (const file of chunk) {
               formData.append('files', file);
             }
-            res = await fetch(`/api/admin/galleries/${galleryId}/upload`, {
-              method: 'POST',
+            result = await uploadWithProgress(`/api/admin/galleries/${galleryId}/upload`, {
               body: formData,
+              onProgress: (loaded, total) => {
+                const ratio = total > 0 ? Math.min(1, loaded / total) : 0;
+                reportProgress(Math.round(chunkTotalBytes * ratio), loaded >= total ? 'processing' : 'uploading');
+              },
             });
           }
 
-          const data = await parseJsonResponse(res);
-          if (res.ok) {
+          const { ok, status, data } = result;
+          if (ok) {
             totalUploaded += data.count || 0;
             if (data.errors && Array.isArray(data.errors) && data.errors.length > 0) {
               failedCount += data.errors.length;
@@ -274,7 +384,7 @@ export default function GalleryManagementPage({
           } else {
             failedCount += chunk.length;
             if (!firstErrorMessage) {
-              firstErrorMessage = data.error || `Błąd serwera (HTTP ${res.status})`;
+              firstErrorMessage = data.error || `Błąd serwera (HTTP ${status})`;
             }
           }
         } catch (err: any) {
@@ -285,7 +395,8 @@ export default function GalleryManagementPage({
         }
 
         processedCount += chunk.length;
-        setUploadProgress({ current: processedCount, total: fileList.length });
+        committedBytes += chunkTotalBytes;
+        reportProgress(0);
       }
 
       if (failedCount === 0) {
@@ -619,13 +730,42 @@ export default function GalleryManagementPage({
             <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
               {uploading
                 ? uploadProgress
-                  ? `Wgrywanie: ${uploadProgress.current} z ${uploadProgress.total} (${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%)...`
+                  ? uploadProgress.phase === 'processing' && uploadProgress.loadedBytes >= uploadProgress.totalBytes
+                    ? `Przetwarzanie na serwerze (${uploadProgress.current}/${uploadProgress.total})...`
+                    : `Wysyłanie: ${Math.min(100, Math.round((uploadProgress.loadedBytes / Math.max(1, uploadProgress.totalBytes)) * 100))}% (${uploadProgress.current}/${uploadProgress.total} plików)`
                   : 'Przetwarzanie i konwersja WebP...'
                 : 'Przeciągnij zdjęcia lub wideo tutaj (JPG, PNG, WebP, MP4 HEVC/AAC) lub kliknij, aby wybrać'}
             </p>
-            <p className="mono-meta">
-              Automatyczna generacja miniatur WebP i bezpieczny transfer
-            </p>
+            {uploading && uploadProgress && uploadProgress.totalBytes > 0 ? (
+              <div style={{ width: '100%', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '0.4rem', alignItems: 'center' }}>
+                <div
+                  style={{
+                    width: '100%',
+                    height: '4px',
+                    background: 'var(--border-hairline)',
+                    borderRadius: 'var(--radius-full)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.min(100, (uploadProgress.loadedBytes / Math.max(1, uploadProgress.totalBytes)) * 100)}%`,
+                      height: '100%',
+                      background: 'var(--text-primary)',
+                      transition: 'width 180ms ease-out',
+                    }}
+                  />
+                </div>
+                <p className="mono-meta" style={{ fontSize: '0.72rem' }}>
+                  {formatBytes(uploadProgress.loadedBytes)} / {formatBytes(uploadProgress.totalBytes)}
+                  {uploadProgress.speedBps > 0 ? ` • ${formatSpeed(uploadProgress.speedBps)}` : ''}
+                </p>
+              </div>
+            ) : (
+              <p className="mono-meta">
+                Automatyczna generacja miniatur WebP i bezpieczny transfer
+              </p>
+            )}
           </div>
         </div>
 
