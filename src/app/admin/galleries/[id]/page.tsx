@@ -173,11 +173,35 @@ export default function GalleryManagementPage({
 
     let totalUploaded = 0;
     let failedCount = 0;
-    const CHUNK_SIZE = 2; // Chunk upload in batches of 2 photos per request
+    let firstErrorMessage: string | null = null;
+    const isVideoFile = (f: File) => /\.(mp4|m4v)$/i.test(f.name) || f.type.startsWith('video/');
+
+    // Upload videos 1-by-1 to avoid huge multipart payloads; photos in batches of 2
+    const batches: File[][] = [];
+    let currentPhotoBatch: File[] = [];
+    for (const file of fileList) {
+      if (isVideoFile(file)) {
+        if (currentPhotoBatch.length > 0) {
+          batches.push(currentPhotoBatch);
+          currentPhotoBatch = [];
+        }
+        batches.push([file]);
+      } else {
+        currentPhotoBatch.push(file);
+        if (currentPhotoBatch.length === 2) {
+          batches.push(currentPhotoBatch);
+          currentPhotoBatch = [];
+        }
+      }
+    }
+    if (currentPhotoBatch.length > 0) {
+      batches.push(currentPhotoBatch);
+    }
+
+    let processedCount = 0;
 
     try {
-      for (let i = 0; i < fileList.length; i += CHUNK_SIZE) {
-        const chunk = fileList.slice(i, i + CHUNK_SIZE);
+      for (const chunk of batches) {
         const formData = new FormData();
         for (const file of chunk) {
           formData.append('files', file);
@@ -192,23 +216,43 @@ export default function GalleryManagementPage({
           const data = await parseJsonResponse(res);
           if (res.ok) {
             totalUploaded += data.count || 0;
-            if (data.errors && Array.isArray(data.errors)) {
+            if (data.errors && Array.isArray(data.errors) && data.errors.length > 0) {
               failedCount += data.errors.length;
+              if (!firstErrorMessage) {
+                const firstErr = data.errors[0];
+                firstErrorMessage = firstErr?.error
+                  ? `${firstErr.filename}: ${firstErr.error}`
+                  : null;
+              }
             }
           } else {
             failedCount += chunk.length;
+            if (!firstErrorMessage) {
+              firstErrorMessage = data.error || `Błąd serwera (HTTP ${res.status})`;
+            }
           }
-        } catch {
+        } catch (err: any) {
           failedCount += chunk.length;
+          if (!firstErrorMessage) {
+            firstErrorMessage = err?.message || 'Błąd połączenia podczas wysyłania pliku';
+          }
         }
 
-        setUploadProgress({ current: Math.min(i + CHUNK_SIZE, fileList.length), total: fileList.length });
+        processedCount += chunk.length;
+        setUploadProgress({ current: processedCount, total: fileList.length });
       }
 
       if (failedCount === 0) {
-        toast(`Wgrano pomyślnie ${totalUploaded} zdjęć`, 'success');
+        toast(`Wgrano pomyślnie ${totalUploaded} plików`, 'success');
+      } else if (totalUploaded === 0 && firstErrorMessage) {
+        toast(firstErrorMessage, 'error');
       } else {
-        toast(`Wgrano ${totalUploaded} zdjęć (${failedCount} z błędami)`, 'info');
+        toast(
+          firstErrorMessage
+            ? `Wgrano ${totalUploaded} plików (${failedCount} z błędami: ${firstErrorMessage})`
+            : `Wgrano ${totalUploaded} plików (${failedCount} z błędami)`,
+          'error'
+        );
       }
 
       fetchGalleryData();

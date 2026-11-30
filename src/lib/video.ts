@@ -88,11 +88,13 @@ async function extractVideoFrameBuffer(videoPath: string, seekSeconds: number): 
         '-ss', seekSeconds.toFixed(2),
         '-i', videoPath,
         '-frames:v', '1',
+        '-vf', "scale='min(1200,iw)':-2",
         '-f', 'image2pipe',
-        '-vcodec', 'png',
+        '-vcodec', 'mjpeg',
+        '-q:v', '2',
         'pipe:1',
       ],
-      { encoding: 'buffer', maxBuffer: 25 * 1024 * 1024 }
+      { encoding: 'buffer', maxBuffer: 10 * 1024 * 1024 }
     );
     if (!stdout || stdout.length === 0) {
       throw new Error('Empty frame output');
@@ -116,6 +118,8 @@ async function remuxFaststartHvc1(originalFullPath: string): Promise<void> {
         '-v', 'error',
         '-y',
         '-i', originalFullPath,
+        '-map', '0:v:0',
+        '-map', '0:a?',
         '-c', 'copy',
         '-movflags', '+faststart',
         '-tag:v', 'hvc1',
