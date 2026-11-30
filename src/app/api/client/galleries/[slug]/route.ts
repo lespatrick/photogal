@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import db, { parseSqliteDate } from '@/lib/db';
-import { verifyClientToken, extractClientToken } from '@/lib/auth';
+import { verifyClientToken, extractClientToken, createClientToken, isGalleryPublic } from '@/lib/auth';
 
 export async function GET(
   req: NextRequest,
@@ -14,6 +14,7 @@ export async function GET(
         g.id, g.slug, g.title, g.shoot_date, g.welcome_text,
         g.max_selections, g.allow_zip_download, g.status,
         g.submitted_at, g.client_notes, g.pin_version, g.pin_locked_until,
+        g.pin_code,
         (SELECT thumb_path FROM photos p WHERE p.id = g.cover_photo_id) AS cover_thumb,
         (SELECT thumb_path FROM photos p WHERE p.gallery_id = g.id ORDER BY p.order_index ASC, p.created_at ASC LIMIT 1) AS fallback_thumb
       FROM galleries g
@@ -28,7 +29,10 @@ export async function GET(
       return NextResponse.json({ error: 'Galeria została zarchiwizowana i nie jest już dostępna.' }, { status: 403 });
     }
 
-    if (gallery.pin_locked_until) {
+    const isPublic = isGalleryPublic(gallery.pin_code);
+    delete gallery.pin_code;
+
+    if (!isPublic && gallery.pin_locked_until) {
       const lockExpiry = parseSqliteDate(gallery.pin_locked_until).getTime();
       if (lockExpiry > Date.now()) {
         const remainingMinutes = Math.max(1, Math.ceil((lockExpiry - Date.now()) / (1000 * 60)));
@@ -42,8 +46,11 @@ export async function GET(
       }
     }
 
-    const token = extractClientToken(req, gallery.id);
-    const isAuthorized = token ? verifyClientToken(token, gallery.id, gallery.pin_version) : false;
+    let token = extractClientToken(req, gallery.id);
+    const isAuthorized = isPublic || (token ? verifyClientToken(token, gallery.id, gallery.pin_version) : false);
+    if (isPublic && (!token || !verifyClientToken(token, gallery.id, gallery.pin_version))) {
+      token = createClientToken(gallery.id, gallery.pin_version);
+    }
 
     if (!isAuthorized) {
       return NextResponse.json({

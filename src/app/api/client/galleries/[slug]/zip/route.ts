@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { PassThrough, Readable } from 'stream';
 import db, { parseSqliteDate } from '@/lib/db';
-import { verifyClientToken, extractClientToken } from '@/lib/auth';
+import { verifyClientToken, extractClientToken, extractClientIp, isGalleryPublic } from '@/lib/auth';
 import { resolveSafeStoragePath } from '@/lib/storage';
 
 const zipRateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -17,7 +17,7 @@ export async function GET(
   const { slug } = await params;
 
   try {
-    const gallery = db.prepare('SELECT id, title, allow_zip_download, status, pin_version, pin_locked_until FROM galleries WHERE slug = ?').get(slug) as any;
+    const gallery = db.prepare('SELECT id, title, allow_zip_download, status, pin_version, pin_locked_until, pin_code FROM galleries WHERE slug = ?').get(slug) as any;
 
     if (!gallery || gallery.status === 'draft') {
       return new NextResponse('Galeria nie istnieje', { status: 404 });
@@ -27,7 +27,9 @@ export async function GET(
       return new NextResponse('Galeria została zarchiwizowana', { status: 403 });
     }
 
-    if (gallery.pin_locked_until) {
+    const isPublic = isGalleryPublic(gallery.pin_code);
+
+    if (!isPublic && gallery.pin_locked_until) {
       const lockExpiry = parseSqliteDate(gallery.pin_locked_until).getTime();
       if (lockExpiry > Date.now()) {
         return new NextResponse('Galeria zablokowana ze względów bezpieczeństwa', { status: 423 });
@@ -35,12 +37,12 @@ export async function GET(
     }
 
     const token = extractClientToken(req, gallery.id);
-    if (!token || !verifyClientToken(token, gallery.id, gallery.pin_version)) {
+    if (!isPublic && (!token || !verifyClientToken(token, gallery.id, gallery.pin_version))) {
       return new NextResponse('Brak autoryzacji', { status: 401 });
     }
 
     // Rate limit: max 5 zip generations per 5 minutes per gallery session
-    const rlKey = `${gallery.id}:${token.slice(-16)}`;
+    const rlKey = `${gallery.id}:${token ? token.slice(-16) : extractClientIp(req)}`;
     const now = Date.now();
     const rl = zipRateLimitMap.get(rlKey);
     if (rl && rl.resetAt > now) {

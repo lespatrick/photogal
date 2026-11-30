@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import db, { parseSqliteDate } from '@/lib/db';
-import { verifyClientToken, extractClientToken } from '@/lib/auth';
+import { verifyClientToken, extractClientToken, isGalleryPublic } from '@/lib/auth';
 
 export async function POST(
   req: NextRequest,
@@ -10,19 +10,22 @@ export async function POST(
   const { slug } = await params;
 
   try {
-    const gallery = db.prepare('SELECT id, status, max_selections, pin_version, pin_locked_until FROM galleries WHERE slug = ?').get(slug) as {
+    const gallery = db.prepare('SELECT id, status, max_selections, pin_version, pin_locked_until, pin_code FROM galleries WHERE slug = ?').get(slug) as {
       id: string;
       status: string;
       max_selections: number;
       pin_version?: number;
       pin_locked_until?: string | null;
+      pin_code?: string;
     } | undefined;
 
     if (!gallery || gallery.status === 'draft') {
       return NextResponse.json({ error: 'Galeria nie istnieje' }, { status: 404 });
     }
 
-    if (gallery.pin_locked_until) {
+    const isPublic = isGalleryPublic(gallery.pin_code);
+
+    if (!isPublic && gallery.pin_locked_until) {
       const lockExpiry = parseSqliteDate(gallery.pin_locked_until).getTime();
       if (lockExpiry > Date.now()) {
         return NextResponse.json({
@@ -33,7 +36,7 @@ export async function POST(
     }
 
     const token = extractClientToken(req, gallery.id);
-    if (!token || !verifyClientToken(token, gallery.id, gallery.pin_version)) {
+    if (!isPublic && (!token || !verifyClientToken(token, gallery.id, gallery.pin_version))) {
       return NextResponse.json({ error: 'Brak autoryzacji (wymagany PIN)' }, { status: 401 });
     }
 

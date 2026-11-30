@@ -322,10 +322,11 @@ export default function AdminDashboardPage() {
   const copyClientLink = (slug: string, pin: string, id: string) => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const link = `${origin}/g/${slug}`;
-    const textToCopy = `Link do galerii: ${link}\nPIN: ${pin}`;
+    const isPublic = pin.trim() === '0000';
+    const textToCopy = isPublic ? `Link do galerii: ${link}` : `Link do galerii: ${link}\nPIN: ${pin}`;
     navigator.clipboard?.writeText(textToCopy).then(() => {
       setCopiedId(id);
-      toast('Skopiowano link i PIN', 'success');
+      toast(isPublic ? 'Skopiowano link do galerii' : 'Skopiowano link i PIN', 'success');
       setTimeout(() => setCopiedId(null), 2000);
     }).catch(() => {
       toast('Nie udało się skopiować linku', 'error');
@@ -513,7 +514,7 @@ export default function AdminDashboardPage() {
                     >
                       <span>{item.shoot_date}</span>
                       <span>•</span>
-                      <span>PIN: <strong>{item.pin_code}</strong></span>
+                      <span>{item.pin_code === '0000' ? <strong>Bez PIN (otwarta)</strong> : <>PIN: <strong>{item.pin_code}</strong></>}</span>
                     </div>
 
                     {/* Stats strip */}
@@ -647,6 +648,9 @@ export default function AdminDashboardPage() {
                     maxLength={12}
                     required
                   />
+                  <span style={{ display: 'block', marginTop: '0.3rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    Wpisz 0000, aby wyłączyć ochronę PIN.
+                  </span>
                 </div>
               </div>
 

@@ -1170,6 +1170,176 @@ describe('Photogal Core & Security Integration Test Suite', () => {
       deleteGalleryStorage(galleryId);
     }
   });
+
+  test('Galleries with PIN 0000 are unprotected across client, media, selections and zip endpoints', async () => {
+    const activeDb = db.default || db;
+    const { ensureGalleryStorage, deleteGalleryStorage } = await import('../src/lib/storage.ts');
+    const { GET: getClientGallery } = await import('../src/app/api/client/galleries/[slug]/route.ts');
+    const { POST: postSelection } = await import('../src/app/api/client/galleries/[slug]/selections/route.ts');
+    const { GET: serveMedia } = await import('../src/app/api/media/[...path]/route.ts');
+    const { GET: getClientZip } = await import('../src/app/api/client/galleries/[slug]/zip/route.ts');
+
+    const galleryId = 'test-pin-0000-gal';
+    const slug = 'test-pin-0000-slug';
+    const photoId = 'test-pin-0000-photo';
+    const dirs = ensureGalleryStorage(galleryId);
+    fs.writeFileSync(path.join(dirs.preview, 'p.webp'), Buffer.from('webp-preview'));
+    fs.writeFileSync(path.join(dirs.original, 'p.jpg'), Buffer.from('jpg-original'));
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO galleries (id, slug, title, shoot_date, pin_code, status, pin_version)
+      VALUES (?, ?, ?, ?, '0000', 'active', 1)
+    `).run(galleryId, slug, 'Open Gallery', '2026-10-14');
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO photos (id, gallery_id, filename, original_path, thumb_path, preview_path, width, height, aspect_ratio, file_size)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      photoId,
+      galleryId,
+      'p.jpg',
+      `galleries/${galleryId}/original/p.jpg`,
+      `galleries/${galleryId}/thumb/p.webp`,
+      `galleries/${galleryId}/preview/p.webp`,
+      800,
+      600,
+      1.33,
+      100
+    );
+
+    try {
+      // 1. GET gallery without token -> unlocked: true, pin_code not leaked
+      const galRes = await getClientGallery(new NextRequest(`http://localhost:3000/api/client/galleries/${slug}`), {
+        params: Promise.resolve({ slug }),
+      });
+      assert.equal(galRes.status, 200);
+      const galData = await galRes.json();
+      assert.equal(galData.unlocked, true, 'Gallery with PIN 0000 must be unlocked immediately');
+      assert.equal(galData.gallery.pin_code, undefined, 'pin_code must not be exposed in client response');
+
+      // 2. GET media preview without token -> 200
+      const mediaRes = await serveMedia(
+        new NextRequest(`http://localhost:3000/api/media/galleries/${galleryId}/preview/p.webp`),
+        { params: Promise.resolve({ path: ['galleries', galleryId, 'preview', 'p.webp'] }) }
+      );
+      assert.equal(mediaRes.status, 200, 'Preview media for PIN 0000 gallery must be accessible without token');
+
+      // 3. POST selection without token -> 200
+      const selRes = await postSelection(
+        new NextRequest(`http://localhost:3000/api/client/galleries/${slug}/selections`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ photoId, action: 'like' }),
+        }),
+        { params: Promise.resolve({ slug }) }
+      );
+      assert.equal(selRes.status, 200, 'Selections on PIN 0000 gallery must work without token');
+
+      // 4. GET ZIP without token when delivered -> 200 (must not crash on null token)
+      activeDb.prepare("UPDATE galleries SET status = 'delivered' WHERE id = ?").run(galleryId);
+      const zipRes = await getClientZip(
+        new NextRequest(`http://localhost:3000/api/client/galleries/${slug}/zip`),
+        { params: Promise.resolve({ slug }) }
+      );
+      assert.equal(zipRes.status, 200, 'ZIP download on delivered PIN 0000 gallery must succeed without token');
+      if (zipRes.body) await zipRes.body.cancel();
+    } finally {
+      activeDb.prepare('DELETE FROM selections WHERE gallery_id = ?').run(galleryId);
+      activeDb.prepare('DELETE FROM photos WHERE gallery_id = ?').run(galleryId);
+      activeDb.prepare('DELETE FROM galleries WHERE id = ?').run(galleryId);
+      deleteGalleryStorage(galleryId);
+    }
+  });
+
+  test('Client token from one gallery does not unlock access to another protected gallery', async () => {
+    const activeDb = db.default || db;
+    const { ensureGalleryStorage, deleteGalleryStorage } = await import('../src/lib/storage.ts');
+    const { GET: getClientGallery } = await import('../src/app/api/client/galleries/[slug]/route.ts');
+    const { POST: postSelection } = await import('../src/app/api/client/galleries/[slug]/selections/route.ts');
+    const { GET: serveMedia } = await import('../src/app/api/media/[...path]/route.ts');
+
+    const galA = 'test-iso-gal-a';
+    const galB = 'test-iso-gal-b';
+    const slugB = 'test-iso-slug-b';
+    const photoB = 'test-iso-photo-b';
+    const dirsB = ensureGalleryStorage(galB);
+    fs.writeFileSync(path.join(dirsB.preview, 'secret.webp'), Buffer.from('secret'));
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO galleries (id, slug, title, shoot_date, pin_code, status, pin_version)
+      VALUES (?, ?, ?, ?, '0000', 'active', 1)
+    `).run(galA, 'test-iso-slug-a', 'Gallery A', '2026-10-14');
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO galleries (id, slug, title, shoot_date, pin_code, status, pin_version)
+      VALUES (?, ?, ?, ?, '9876', 'active', 1)
+    `).run(galB, slugB, 'Gallery B', '2026-10-14');
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO photos (id, gallery_id, filename, original_path, thumb_path, preview_path, width, height, aspect_ratio, file_size)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      photoB,
+      galB,
+      'secret.jpg',
+      `galleries/${galB}/original/secret.jpg`,
+      `galleries/${galB}/thumb/secret.webp`,
+      `galleries/${galB}/preview/secret.webp`,
+      800,
+      600,
+      1.33,
+      100
+    );
+
+    const tokenForA = createClientToken(galA, 1);
+
+    try {
+      // 1. Gallery B endpoint with token from A -> unlocked: false
+      const resB = await getClientGallery(
+        new NextRequest(`http://localhost:3000/api/client/galleries/${slugB}?token=${encodeURIComponent(tokenForA)}`, {
+          headers: {
+            'x-client-token': tokenForA,
+            'cookie': `photogal_client_${galA}=${tokenForA}`,
+          },
+        }),
+        { params: Promise.resolve({ slug: slugB }) }
+      );
+      assert.equal(resB.status, 200);
+      const dataB = await resB.json();
+      assert.equal(dataB.unlocked, false, 'Token for gallery A must NOT unlock gallery B');
+
+      // 2. Selection on gallery B with token from A -> 401
+      const selB = await postSelection(
+        new NextRequest(`http://localhost:3000/api/client/galleries/${slugB}/selections`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-client-token': tokenForA,
+            'cookie': `photogal_client_${galA}=${tokenForA}`,
+          },
+          body: JSON.stringify({ photoId: photoB, action: 'like' }),
+        }),
+        { params: Promise.resolve({ slug: slugB }) }
+      );
+      assert.equal(selB.status, 401, 'Token for gallery A must be rejected with 401 on gallery B selections');
+
+      // 3. Media preview on gallery B with token from A -> 401
+      const mediaB = await serveMedia(
+        new NextRequest(`http://localhost:3000/api/media/galleries/${galB}/preview/secret.webp?token=${encodeURIComponent(tokenForA)}`, {
+          headers: {
+            'x-client-token': tokenForA,
+            'cookie': `photogal_client_${galA}=${tokenForA}`,
+          },
+        }),
+        { params: Promise.resolve({ path: ['galleries', galB, 'preview', 'secret.webp'] }) }
+      );
+      assert.equal(mediaB.status, 401, 'Token for gallery A must be rejected with 401 on gallery B media');
+    } finally {
+      activeDb.prepare('DELETE FROM photos WHERE gallery_id = ?').run(galB);
+      activeDb.prepare('DELETE FROM galleries WHERE id IN (?, ?)').run(galA, galB);
+      deleteGalleryStorage(galB);
+    }
+  });
 });
 
 

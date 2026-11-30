@@ -327,9 +327,12 @@ export default function GalleryManagementPage({
   const copyClientShare = () => {
     if (!gallery) return;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const shareText = `Link do galerii: ${origin}/g/${gallery.slug}\nPIN: ${gallery.pin_code}`;
+    const isPublic = gallery.pin_code.trim() === '0000';
+    const shareText = isPublic
+      ? `Link do galerii: ${origin}/g/${gallery.slug}`
+      : `Link do galerii: ${origin}/g/${gallery.slug}\nPIN: ${gallery.pin_code}`;
     navigator.clipboard?.writeText(shareText).then(() => {
-      toast('Skopiowano link i PIN', 'success');
+      toast(isPublic ? 'Skopiowano link do galerii' : 'Skopiowano link i PIN', 'success');
     }).catch(() => {
       toast('Nie udało się skopiować linku', 'error');
     });
@@ -402,7 +405,7 @@ export default function GalleryManagementPage({
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', color: 'var(--text-muted)', fontSize: '0.8rem', letterSpacing: '0.04em' }}>
               <span>Data: <strong style={{ color: 'var(--text-primary)' }}>{gallery.shoot_date}</strong></span>
-              <span>PIN: <strong style={{ color: 'var(--text-primary)' }}>{gallery.pin_code}</strong></span>
+              <span>{gallery.pin_code === '0000' ? <strong style={{ color: 'var(--text-primary)' }}>Bez PIN (otwarta)</strong> : <>PIN: <strong style={{ color: 'var(--text-primary)' }}>{gallery.pin_code}</strong></>}</span>
               <span>Limit: <strong style={{ color: 'var(--text-primary)' }}>{gallery.max_selections ? `${gallery.max_selections}` : 'Brak'}</strong></span>
               <span>ZIP: <strong style={{ color: 'var(--text-primary)' }}>{gallery.allow_zip_download ? 'Tak' : 'Nie'}</strong></span>
             </div>
@@ -812,6 +815,9 @@ export default function GalleryManagementPage({
                     onChange={(e) => setEditPin(e.target.value.replace(/\D/g, ''))}
                     required
                   />
+                  <span style={{ display: 'block', marginTop: '0.3rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    Wpisz 0000, aby wyłączyć ochronę PIN.
+                  </span>
                 </div>
 
                 <div className="form-group">

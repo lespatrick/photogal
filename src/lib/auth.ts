@@ -221,6 +221,10 @@ export async function destroyAdminSession() {
 }
 
 // Client PIN verification token
+export function isGalleryPublic(pinCode?: string | null): boolean {
+  return (pinCode || '').trim() === '0000';
+}
+
 export function createClientToken(galleryId: string, pinVersion?: number): string {
   const payload = JSON.stringify({
     galleryId,
