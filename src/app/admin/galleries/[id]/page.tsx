@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   ArrowLeft, Upload, Copy, Check, ExternalLink,
-  Download, Trash2, FileText, Settings, X, Star, ShieldAlert, ShieldCheck
+  Download, Trash2, FileText, Settings, X, Star, ShieldAlert, ShieldCheck, Play
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/ThemeProvider';
 import { useToast } from '@/components/ToastProvider';
@@ -20,8 +20,18 @@ interface PhotoItem {
   width: number;
   height: number;
   aspect_ratio: number;
+  media_type?: 'image' | 'video';
+  duration?: number | null;
   is_selected: number;
   order_index: number;
+}
+
+function formatVideoDuration(seconds?: number | null): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return 'WIDEO';
+  const totalSec = Math.round(seconds);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 interface GalleryData {
@@ -506,7 +516,7 @@ export default function GalleryManagementPage({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/jpeg,image/jpg,image/png,image/webp,image/heic,image/tiff"
+            accept="image/jpeg,image/jpg,image/png,image/webp,image/heic,image/tiff,video/mp4,.mp4,.m4v"
             style={{ display: 'none' }}
             onChange={(e) => handleFileUpload(e.target.files)}
           />
@@ -518,7 +528,7 @@ export default function GalleryManagementPage({
                 ? uploadProgress
                   ? `Wgrywanie: ${uploadProgress.current} z ${uploadProgress.total} (${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%)...`
                   : 'Przetwarzanie i konwersja WebP...'
-                : 'Przeciągnij zdjęcia tutaj (JPG, PNG, WebP) lub kliknij, aby wybrać'}
+                : 'Przeciągnij zdjęcia lub wideo tutaj (JPG, PNG, WebP, MP4 HEVC/AAC) lub kliknij, aby wybrać'}
             </p>
             <p className="mono-meta">
               Automatyczna generacja miniatur WebP i bezpieczny transfer
@@ -585,6 +595,13 @@ export default function GalleryManagementPage({
                     alt={photo.filename}
                     loading="lazy"
                   />
+
+                  {photo.media_type === 'video' && (
+                    <span className="video-duration-pill">
+                      <Play size={10} fill="currentColor" />
+                      <span>{formatVideoDuration(photo.duration)}</span>
+                    </span>
+                  )}
 
                   {/* Badges */}
                   <div

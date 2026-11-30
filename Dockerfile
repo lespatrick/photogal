@@ -25,8 +25,8 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-# Runtime compatibility for native Node.js binaries (better-sqlite3, sharp)
-RUN apk add --no-cache libc6-compat
+# Runtime compatibility for native Node.js binaries (better-sqlite3, sharp) and video processing (ffmpeg/ffprobe)
+RUN apk add --no-cache libc6-compat ffmpeg
 
 # Create persistent storage directories and unprivileged application user
 RUN addgroup --system --gid 1001 nodejs && \

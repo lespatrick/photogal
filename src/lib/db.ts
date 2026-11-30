@@ -205,6 +205,22 @@ export function initDatabase() {
     db.prepare('ALTER TABLE admins ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1').run();
   } catch {}
 
+  try {
+    db.prepare("ALTER TABLE photos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'").run();
+  } catch {}
+
+  try {
+    db.prepare('ALTER TABLE photos ADD COLUMN duration REAL').run();
+  } catch {}
+
+  try {
+    db.prepare('ALTER TABLE photos ADD COLUMN video_codec TEXT').run();
+  } catch {}
+
+  try {
+    db.prepare('ALTER TABLE photos ADD COLUMN audio_codec TEXT').run();
+  } catch {}
+
   // Prune pin_attempts older than 7 days to prevent unbounded DB bloat
   try {
     db.prepare("DELETE FROM pin_attempts WHERE attempted_at < datetime('now', '-7 days')").run();

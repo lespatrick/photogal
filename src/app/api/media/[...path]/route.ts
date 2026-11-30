@@ -38,6 +38,9 @@ export async function GET(
     }
 
     const relativePath = `galleries/${path.basename(galleryId)}/${mediaType}/${safeFileName}`;
+    const ext = path.extname(fullPath).toLowerCase();
+    const isVideoFile = ext === '.mp4' || ext === '.m4v';
+    const forceDownload = req.nextUrl.searchParams.get('download') === '1';
 
     const isAdmin = await verifyAdminSession();
 
@@ -99,7 +102,7 @@ export async function GET(
         }
       } else {
         // Client is authorized. Check restrictions on original camera files
-        if (mediaType === 'original') {
+        if (mediaType === 'original' && (!isVideoFile || forceDownload)) {
           const isDelivered = gallery.status === 'delivered';
           const isSubmittedWithZip = gallery.status === 'submitted' && Boolean(gallery.allow_zip_download);
 
@@ -131,8 +134,6 @@ export async function GET(
       return new NextResponse(null, { status: 304 });
     }
 
-    const ext = path.extname(fullPath).toLowerCase();
-
     let contentType = 'application/octet-stream';
     if (ext === '.webp') contentType = 'image/webp';
     else if (ext === '.jpg' || ext === '.jpeg') contentType = 'image/jpeg';
@@ -140,6 +141,7 @@ export async function GET(
     else if (ext === '.avif') contentType = 'image/avif';
     else if (ext === '.heic' || ext === '.heif') contentType = 'image/heic';
     else if (ext === '.tiff' || ext === '.tif') contentType = 'image/tiff';
+    else if (ext === '.mp4' || ext === '.m4v') contentType = 'video/mp4';
 
     const headers: Record<string, string> = {
       'Content-Type': contentType,
@@ -150,7 +152,7 @@ export async function GET(
       'Accept-Ranges': 'bytes',
     };
 
-    if (mediaType === 'original') {
+    if (mediaType === 'original' && (!isVideoFile || forceDownload)) {
       const photoRow = db.prepare('SELECT filename FROM photos WHERE gallery_id = ? AND original_path = ?').get(galleryId, relativePath) as { filename: string } | undefined;
       const downloadName = photoRow?.filename || path.basename(fullPath);
       const asciiFallback = downloadName.replace(/[^a-zA-Z0-9._-]/g, '_');

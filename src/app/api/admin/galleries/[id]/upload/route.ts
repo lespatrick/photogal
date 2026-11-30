@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import db from '@/lib/db';
 import { verifyAdminSession } from '@/lib/auth';
 import { processAndSavePhoto } from '@/lib/image';
+import { isVideoFilename, processAndSaveVideo } from '@/lib/video';
 
 
 export async function POST(
@@ -63,19 +64,47 @@ export async function POST(
         }
 
         const originalName = file.name || 'photo.jpg';
-        const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
+        const isVideo = isVideoFilename(originalName);
 
-        // Process with Sharp into WebP thumb, WebP preview, and original JPG
-        const processed = await processAndSavePhoto(actualId, originalName, buffer);
+        let processed: {
+          filename: string;
+          originalRelativePath: string;
+          thumbRelativePath: string;
+          previewRelativePath: string;
+          width: number;
+          height: number;
+          aspectRatio: number;
+          fileSize: number;
+          mediaType: 'image' | 'video';
+          duration: number | null;
+          videoCodec: string | null;
+          audioCodec: string | null;
+        };
+
+        if (isVideo) {
+          const videoRes = await processAndSaveVideo(actualId, originalName, file.stream());
+          processed = videoRes;
+        } else {
+          const arrayBuffer = await file.arrayBuffer();
+          const buffer = Buffer.from(arrayBuffer);
+          const photoRes = await processAndSavePhoto(actualId, originalName, buffer);
+          processed = {
+            ...photoRes,
+            mediaType: 'image',
+            duration: null,
+            videoCodec: null,
+            audioCodec: null,
+          };
+        }
 
         const photoId = crypto.randomUUID();
         try {
           db.prepare(`
             INSERT INTO photos (
               id, gallery_id, filename, original_path, thumb_path, preview_path,
-              width, height, aspect_ratio, file_size, order_index
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              width, height, aspect_ratio, file_size, order_index,
+              media_type, duration, video_codec, audio_codec
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             photoId,
             actualId,
@@ -87,7 +116,11 @@ export async function POST(
             processed.height,
             processed.aspectRatio,
             processed.fileSize,
-            nextOrder++
+            nextOrder++,
+            processed.mediaType,
+            processed.duration,
+            processed.videoCodec,
+            processed.audioCodec
           );
         } catch (dbErr) {
           const { deletePhotoFiles } = await import('@/lib/storage');
@@ -106,6 +139,10 @@ export async function POST(
           height: processed.height,
           aspect_ratio: processed.aspectRatio,
           file_size: processed.fileSize,
+          media_type: processed.mediaType,
+          duration: processed.duration,
+          video_codec: processed.videoCodec,
+          audio_codec: processed.audioCodec,
           is_selected: 0,
         });
       } catch (err: any) {

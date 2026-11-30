@@ -63,6 +63,7 @@ export async function GET(
       SELECT 
         p.id, p.filename, p.thumb_path, p.preview_path, p.original_path,
         p.width, p.height, p.aspect_ratio, p.order_index,
+        p.media_type, p.duration,
         CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS is_selected
       FROM photos p
       LEFT JOIN selections s ON s.photo_id = p.id AND s.gallery_id = p.gallery_id

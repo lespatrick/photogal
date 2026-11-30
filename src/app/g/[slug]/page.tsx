@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, use, useCallback } from 'react';
 import {
-  Heart, X, ChevronLeft, ChevronRight, Check, Download
+  Heart, X, ChevronLeft, ChevronRight, Check, Download, Play
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/ThemeProvider';
 import { useToast } from '@/components/ToastProvider';
@@ -22,7 +22,17 @@ interface PhotoItem {
   aspect_ratio: number;
   width: number;
   height: number;
+  media_type?: 'image' | 'video';
+  duration?: number | null;
   is_selected: number;
+}
+
+function formatVideoDuration(seconds?: number | null): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return 'WIDEO';
+  const totalSec = Math.round(seconds);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 interface GalleryPublicData {
@@ -267,7 +277,13 @@ export default function ClientGalleryPage({
       } else if (e.key === 'ArrowLeft') {
         if (currentList.length <= 1) return;
         setLightboxIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : currentList.length - 1));
-      } else if (e.key === ' ' || e.code === 'Space' || e.key === 'f' || e.key === 'F' || e.code === 'KeyF') {
+      } else if (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') {
+        e.preventDefault();
+        const currentPhoto = currentList[lightboxIndex];
+        if (currentPhoto) handleToggleSelection(currentPhoto.id);
+      } else if (e.key === ' ' || e.code === 'Space') {
+        const activeTag = (e.target as HTMLElement | null)?.tagName;
+        if (activeTag === 'VIDEO') return;
         e.preventDefault();
         const currentPhoto = currentList[lightboxIndex];
         if (currentPhoto) handleToggleSelection(currentPhoto.id);
@@ -580,6 +596,13 @@ export default function ClientGalleryPage({
                     onDragStart={(e) => e.preventDefault()}
                   />
 
+                  {photo.media_type === 'video' && (
+                    <span className="video-duration-pill">
+                      <Play size={10} fill="currentColor" />
+                      <span>{formatVideoDuration(photo.duration)}</span>
+                    </span>
+                  )}
+
                   {isTrapActive && <ProofingDecoyGrid slug={slug} />}
 
                   {/* Minimalist Overlay */}
@@ -731,11 +754,11 @@ export default function ClientGalleryPage({
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               {(isDelivered || (isSubmitted && gallery?.allow_zip_download === 1 && selectedIds.has(currentLightboxPhoto.id))) && (
                 <a
-                  href={`/api/media/${currentLightboxPhoto.original_path || currentLightboxPhoto.preview_path.replace('/preview/', '/original/')}${getClientToken() ? `?token=${encodeURIComponent(getClientToken()!)}` : ''}`}
+                  href={`/api/media/${currentLightboxPhoto.original_path || currentLightboxPhoto.preview_path.replace('/preview/', '/original/')}?download=1${getClientToken() ? `&token=${encodeURIComponent(getClientToken()!)}` : ''}`}
                   download={currentLightboxPhoto.filename}
                   className="btn btn-ghost btn-icon"
                   style={{ color: '#ffffff', opacity: 0.85 }}
-                  title="Pobierz zdjęcie"
+                  title={currentLightboxPhoto.media_type === 'video' ? 'Pobierz wideo' : 'Pobierz zdjęcie'}
                 >
                   <Download size={18} />
                 </a>
@@ -775,24 +798,40 @@ export default function ClientGalleryPage({
             </button>
 
             <div className="lightbox-image-wrap">
-              <img
-                src={`/api/media/${currentLightboxPhoto.preview_path}`}
-                alt={currentLightboxPhoto.filename}
-                className="lightbox-image"
-                draggable={false}
-                onDragStart={(e) => e.preventDefault()}
-              />
-              {isTrapActive && (
-                <ProofingDecoyLightbox
-                  galleryTitle={gallery?.title}
-                  slug={slug}
+              {currentLightboxPhoto.media_type === 'video' ? (
+                <video
+                  key={currentLightboxPhoto.id}
+                  src={`/api/media/${currentLightboxPhoto.original_path || currentLightboxPhoto.preview_path}${getClientToken() ? `?token=${encodeURIComponent(getClientToken()!)}` : ''}`}
+                  poster={`/api/media/${currentLightboxPhoto.thumb_path}`}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  controlsList={(isDelivered || (isSubmitted && gallery?.allow_zip_download === 1 && selectedIds.has(currentLightboxPhoto.id))) ? undefined : 'nodownload'}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="lightbox-video"
                 />
+              ) : (
+                <>
+                  <img
+                    src={`/api/media/${currentLightboxPhoto.preview_path}`}
+                    alt={currentLightboxPhoto.filename}
+                    className="lightbox-image"
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                  />
+                  {isTrapActive && (
+                    <ProofingDecoyLightbox
+                      galleryTitle={gallery?.title}
+                      slug={slug}
+                    />
+                  )}
+                  <div
+                    className="lightbox-image-shield"
+                    onContextMenu={(e) => e.preventDefault()}
+                    onDragStart={(e) => e.preventDefault()}
+                  />
+                </>
               )}
-              <div
-                className="lightbox-image-shield"
-                onContextMenu={(e) => e.preventDefault()}
-                onDragStart={(e) => e.preventDefault()}
-              />
             </div>
 
             <button

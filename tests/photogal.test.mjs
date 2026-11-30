@@ -1095,6 +1095,81 @@ describe('Photogal Core & Security Integration Test Suite', () => {
     activeDb.prepare('DELETE FROM photos WHERE gallery_id = ?').run(galleryId);
     activeDb.prepare('DELETE FROM galleries WHERE id = ?').run(galleryId);
   });
+
+  test('Database photos table supports video metadata columns with image default', () => {
+    const activeDb = db.default || db;
+    const columns = activeDb.prepare('PRAGMA table_info(photos)').all().map((c) => c.name);
+    assert.ok(columns.includes('media_type'), 'photos table must have media_type column');
+    assert.ok(columns.includes('duration'), 'photos table must have duration column');
+    assert.ok(columns.includes('video_codec'), 'photos table must have video_codec column');
+    assert.ok(columns.includes('audio_codec'), 'photos table must have audio_codec column');
+  });
+
+  test('isVideoFilename and processAndSaveVideo validate MP4/M4V extensions strictly', async () => {
+    const { isVideoFilename, processAndSaveVideo } = await import('../src/lib/video.ts');
+    assert.equal(isVideoFilename('clip.mp4'), true);
+    assert.equal(isVideoFilename('CLIP.MP4'), true);
+    assert.equal(isVideoFilename('movie.m4v'), true);
+    assert.equal(isVideoFilename('photo.jpg'), false);
+    assert.equal(isVideoFilename('video.avi'), false);
+
+    await assert.rejects(
+      () => processAndSaveVideo('test-vid-gal', 'clip.avi', Buffer.from('fake')),
+      /Niedozwolony format wideo/
+    );
+  });
+
+  test('Media route serves MP4 video inline with Range 206 for active authorized clients and blocks ?download=1 before delivery', async () => {
+    const activeDb = db.default || db;
+    const { ensureGalleryStorage, deleteGalleryStorage } = await import('../src/lib/storage.ts');
+    const { GET: serveMedia } = await import('../src/app/api/media/[...path]/route.ts');
+
+    const galleryId = 'test-video-stream-gal';
+    const slug = 'test-video-stream-slug';
+    const dirs = ensureGalleryStorage(galleryId);
+    const mp4Name = 'sample_hevc.mp4';
+    const mp4Path = path.join(dirs.original, mp4Name);
+    const fakeMp4Bytes = Buffer.from('0123456789abcdef0123456789abcdef');
+    fs.writeFileSync(mp4Path, fakeMp4Bytes);
+
+    activeDb.prepare(`
+      INSERT OR REPLACE INTO galleries (id, slug, title, shoot_date, pin_code, status, pin_version)
+      VALUES (?, ?, ?, ?, ?, 'active', 1)
+    `).run(galleryId, slug, 'Video Stream Gallery', '2026-10-14', '1234');
+
+    const clientToken = createClientToken(galleryId, 1);
+
+    try {
+      // 1. Authorized client streaming inline with Range header -> 206 Partial Content, video/mp4, no attachment disposition
+      const streamReq = new NextRequest(`http://localhost:3000/api/media/galleries/${galleryId}/original/${mp4Name}`, {
+        headers: {
+          'x-client-token': clientToken,
+          'range': 'bytes=0-9',
+        },
+      });
+      const streamRes = await serveMedia(streamReq, {
+        params: Promise.resolve({ path: ['galleries', galleryId, 'original', mp4Name] }),
+      });
+      assert.equal(streamRes.status, 206, 'Range request for MP4 must return 206 Partial Content');
+      assert.equal(streamRes.headers.get('content-type'), 'video/mp4');
+      assert.equal(streamRes.headers.get('content-range'), `bytes 0-9/${fakeMp4Bytes.length}`);
+      assert.equal(streamRes.headers.get('content-disposition'), null, 'Inline video stream must not force attachment');
+
+      // 2. Authorized client requesting explicit ?download=1 while gallery is active -> 403 Forbidden
+      const dlReq = new NextRequest(`http://localhost:3000/api/media/galleries/${galleryId}/original/${mp4Name}?download=1`, {
+        headers: {
+          'x-client-token': clientToken,
+        },
+      });
+      const dlRes = await serveMedia(dlReq, {
+        params: Promise.resolve({ path: ['galleries', galleryId, 'original', mp4Name] }),
+      });
+      assert.equal(dlRes.status, 403, 'Explicit download=1 before delivery must be blocked with 403');
+    } finally {
+      activeDb.prepare('DELETE FROM galleries WHERE id = ?').run(galleryId);
+      deleteGalleryStorage(galleryId);
+    }
+  });
 });
 
 
