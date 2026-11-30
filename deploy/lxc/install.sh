@@ -45,7 +45,7 @@ if [ -f /etc/debian_version ]; then
     echo -e "${BLUE}==>${NC} Detected Debian/Ubuntu environment."
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y
-    apt-get install -y curl ca-certificates gnupg libc6 tar
+    apt-get install -y curl ca-certificates gnupg libc6 tar ffmpeg
 
     if [ "$BUILD_FROM_SOURCE" = "true" ]; then
         apt-get install -y git python3 make g++
@@ -60,7 +60,7 @@ if [ -f /etc/debian_version ]; then
 elif [ -f /etc/alpine-release ]; then
     echo -e "${BLUE}==>${NC} Detected Alpine Linux environment."
     apk update
-    apk add --no-cache nodejs npm libc6-compat curl bash tar
+    apk add --no-cache nodejs npm libc6-compat curl bash tar ffmpeg
     if [ "$BUILD_FROM_SOURCE" = "true" ]; then
         apk add --no-cache git python3 make g++
     fi

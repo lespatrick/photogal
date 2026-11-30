@@ -119,6 +119,23 @@ cleanup_standalone_data() {
 }
 
 # ------------------------------------------------------------------------------
+# RUNTIME DEPENDENCIES: Ensure ffmpeg/ffprobe are available for video support
+# ------------------------------------------------------------------------------
+ensure_ffmpeg() {
+    if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+        return 0
+    fi
+    echo -e "${BLUE}==>${NC} Installing ffmpeg/ffprobe for video support..."
+    if [ -f /etc/debian_version ]; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -y >/dev/null 2>&1 || true
+        apt-get install -y ffmpeg || echo -e "${YELLOW}Warning:${NC} Could not install ffmpeg automatically."
+    elif [ -f /etc/alpine-release ]; then
+        apk add --no-cache ffmpeg || echo -e "${YELLOW}Warning:${NC} Could not install ffmpeg automatically."
+    fi
+}
+
+# ------------------------------------------------------------------------------
 # SAFETY: Automated Snapshot / Backup of Database & Configuration
 # ------------------------------------------------------------------------------
 backup_user_data() {
@@ -246,6 +263,9 @@ fast_update() {
     # Ensure persistent directories exist before sync
     mkdir -p "$INSTALL_DIR/data" "$INSTALL_DIR/storage"
 
+    # Ensure ffmpeg/ffprobe are installed for video support
+    ensure_ffmpeg
+
     # Purge stale Next.js build artifacts, chunks, and cache before sync to prevent stale runtime chunk collisions
     echo -e "${BLUE}==>${NC} Clearing stale Next.js build artifacts and runtime cache..."
     rm -rf "$INSTALL_DIR/.next"
@@ -327,6 +347,7 @@ source_update() {
 
     # 4. Install dependencies
     echo -e "${BLUE}==>${NC} Installing dependencies..."
+    ensure_ffmpeg
     npm install
 
     # 5. Build Next.js application
